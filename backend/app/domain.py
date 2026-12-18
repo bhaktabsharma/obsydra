@@ -1,7 +1,15 @@
 import asyncio, ipaddress, re
 from urllib.parse import urlsplit
 import httpx
-from .commercial import censys_domain, securitytrails_domain, shodan_domain, vt_domain
+from .commercial import (
+    censys_domain,
+    dnsdumpster_domain,
+    projectdiscovery_domain,
+    securitytrails_domain,
+    shodan_domain,
+    urlscan_search,
+    vt_domain,
+)
 from .core import finding, guard, prov
 
 UA = "Mozilla/5.0 (compatible; OBSYDRA-OSINT/0.3; passive recon)"
@@ -119,7 +127,7 @@ async def _site(d, transport, hook):
 
 async def run_domain(d, fetch_site, skip, env, transport=None, hook=guard):
     ips = []
-    censys_ok = bool(env.get("CENSYS_API_ID") and env.get("CENSYS_API_SECRET"))
+    censys_ok = bool(env.get("CENSYS_API_TOKEN") or (env.get("CENSYS_API_ID") and env.get("CENSYS_API_SECRET")))
     async with httpx.AsyncClient(timeout=12, follow_redirects=True, transport=transport, headers={"User-Agent": UA}) as c:
         first = await prov("dns", lambda: _dns(c, d, ips), skip)
         rest = await asyncio.gather(
@@ -129,8 +137,11 @@ async def run_domain(d, fetch_site, skip, env, transport=None, hook=guard):
             prov("internetdb", lambda: _idb(c, ips), skip),
             prov("vt", lambda: vt_domain(c, d, env["VT_API_KEY"]), skip, None if env.get("VT_API_KEY") else "not_configured"),
             prov("shodan", lambda: shodan_domain(c, d, env["SHODAN_API_KEY"]), skip, None if env.get("SHODAN_API_KEY") else "not_configured"),
-            prov("censys", lambda: censys_domain(c, d, env["CENSYS_API_ID"], env["CENSYS_API_SECRET"]), skip, None if censys_ok else "not_configured"),
+            prov("censys", lambda: censys_domain(c, d, env.get("CENSYS_API_ID", ""), env.get("CENSYS_API_SECRET", ""), env.get("CENSYS_API_TOKEN", "")), skip, None if censys_ok else "not_configured"),
             prov("securitytrails", lambda: securitytrails_domain(c, d, env["SECURITYTRAILS_API_KEY"]), skip, None if env.get("SECURITYTRAILS_API_KEY") else "not_configured"),
+            prov("urlscan", lambda: urlscan_search(c, f"domain:{d}", env["URLSCAN_API_KEY"]), skip, None if env.get("URLSCAN_API_KEY") else "not_configured"),
+            prov("projectdiscovery", lambda: projectdiscovery_domain(c, d, env["PDCP_API_KEY"]), skip, None if env.get("PDCP_API_KEY") else "not_configured"),
+            prov("dnsdumpster", lambda: dnsdumpster_domain(c, d, env["DNSDUMPSTER_API_KEY"]), skip, None if env.get("DNSDUMPSTER_API_KEY") else "not_configured"),
             prov("site", lambda: _site(d, transport, hook), skip, None if fetch_site else "skipped"),
         )
     rows = [first, *rest]

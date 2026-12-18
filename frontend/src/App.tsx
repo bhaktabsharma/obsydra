@@ -351,7 +351,7 @@ export default function App() {
     if (picked.type === 'domain') {
       if (hasBackend) {
         jobs.push(
-          trackGroup(['dns', 'rdap', 'crt', 'wayback', 'internetdb', 'vt', 'shodan', 'censys', 'securitytrails', 'site'], () =>
+          trackGroup(['dns', 'rdap', 'crt', 'wayback', 'internetdb', 'vt', 'shodan', 'censys', 'securitytrails', 'urlscan', 'projectdiscovery', 'dnsdumpster', 'site'], () =>
             backendJson(state.cfg, '/api/domain', 'POST', { domain: picked.value, fetch_site: state.cfg.site, skip })
           )
         );
@@ -365,7 +365,7 @@ export default function App() {
       }
     } else if (picked.type === 'ip') {
       if (hasBackend) {
-        jobs.push(trackGroup(['rdap', 'dns', 'internetdb', 'shodan', 'vt', 'censys'], () => backendJson(state.cfg, '/api/ip', 'POST', { ip: picked.value, skip })));
+        jobs.push(trackGroup(['rdap', 'dns', 'internetdb', 'shodan', 'vt', 'censys', 'urlscan'], () => backendJson(state.cfg, '/api/ip', 'POST', { ip: picked.value, skip })));
       } else {
         jobs.push(trackSingle('rdap', () => collectRdapIp(picked.value)), trackSingle('dns', () => collectPtr(picked.value)));
       }

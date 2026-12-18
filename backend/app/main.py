@@ -124,8 +124,11 @@ def providers():  # booleans only: key values are never returned
         },
         "virustotal": bool(e.get("VT_API_KEY")),
         "shodan": bool(e.get("SHODAN_API_KEY")),
-        "censys": bool(e.get("CENSYS_API_ID") and e.get("CENSYS_API_SECRET")),
+        "censys": bool(e.get("CENSYS_API_TOKEN") or (e.get("CENSYS_API_ID") and e.get("CENSYS_API_SECRET"))),
         "securitytrails": bool(e.get("SECURITYTRAILS_API_KEY")),
+        "urlscan": bool(e.get("URLSCAN_API_KEY")),
+        "projectdiscovery": bool(e.get("PDCP_API_KEY")),
+        "dnsdumpster": bool(e.get("DNSDUMPSTER_API_KEY")),
         "github_token": bool(e.get("GITHUB_TOKEN")),
         "tools": {
             "ffmpeg": bool(shutil.which("ffmpeg")),

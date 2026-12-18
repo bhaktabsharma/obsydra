@@ -12,5 +12,10 @@ services:
       - { key: GOOGLE_CSE_KEY, sync: false }
       - { key: GOOGLE_CSE_CX, sync: false }
       - { key: VT_API_KEY, sync: false }
+      - { key: SHODAN_API_KEY, sync: false }
+      - { key: CENSYS_API_TOKEN, sync: false }
+      - { key: URLSCAN_API_KEY, sync: false }
+      - { key: PDCP_API_KEY, sync: false }
+      - { key: DNSDUMPSTER_API_KEY, sync: false }
       - { key: GITHUB_TOKEN, sync: false }
       - { key: RETENTION_DAYS, value: "30" }

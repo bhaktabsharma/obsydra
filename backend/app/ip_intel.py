@@ -1,7 +1,7 @@
 """Passive IP intelligence: RDAP, Reverse DNS (PTR), Shodan InternetDB, plus optional Shodan/VirusTotal/Censys."""
 import asyncio, ipaddress
 import httpx
-from .commercial import censys_host, shodan_host, vt_ip
+from .commercial import censys_host, shodan_host, urlscan_search, vt_ip
 from .core import finding, prov
 
 UA = "Mozilla/5.0 (compatible; OBSYDRA-OSINT/2.0; passive recon)"
@@ -48,7 +48,7 @@ async def _internetdb_ip(c, ip: str):
 
 
 async def run_ip(ip: str, skip: set, env: dict, transport=None):
-    censys_ok = bool(env.get("CENSYS_API_ID") and env.get("CENSYS_API_SECRET"))
+    censys_ok = bool(env.get("CENSYS_API_TOKEN") or (env.get("CENSYS_API_ID") and env.get("CENSYS_API_SECRET")))
     async with httpx.AsyncClient(timeout=12, follow_redirects=True, transport=transport, headers={"User-Agent": UA}) as c:
         rows = await asyncio.gather(
             prov("rdap", lambda: _rdap_ip(c, ip), skip),
@@ -56,6 +56,7 @@ async def run_ip(ip: str, skip: set, env: dict, transport=None):
             prov("internetdb", lambda: _internetdb_ip(c, ip), skip),
             prov("shodan", lambda: shodan_host(c, ip, env["SHODAN_API_KEY"]), skip, None if env.get("SHODAN_API_KEY") else "not_configured"),
             prov("vt", lambda: vt_ip(c, ip, env["VT_API_KEY"]), skip, None if env.get("VT_API_KEY") else "not_configured"),
-            prov("censys", lambda: censys_host(c, ip, env["CENSYS_API_ID"], env["CENSYS_API_SECRET"]), skip, None if censys_ok else "not_configured"),
+            prov("censys", lambda: censys_host(c, ip, env.get("CENSYS_API_ID", ""), env.get("CENSYS_API_SECRET", ""), env.get("CENSYS_API_TOKEN", "")), skip, None if censys_ok else "not_configured"),
+            prov("urlscan", lambda: urlscan_search(c, f"ip:{ip}", env["URLSCAN_API_KEY"]), skip, None if env.get("URLSCAN_API_KEY") else "not_configured"),
         )
     return {"findings": [f for _, _, fs in rows for f in fs], "providers": {p: s for p, s, _ in rows}}

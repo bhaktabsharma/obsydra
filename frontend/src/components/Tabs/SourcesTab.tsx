@@ -78,6 +78,15 @@ export function SourcesTab({ cfg, onToggleProvider }: Props) {
               Censys Key: <strong className="text-slate-100">{backendCaps.censys ? 'Configured' : 'Not configured'}</strong>
             </div>
             <div className="rounded-lg border border-slate-800 bg-slate-900/60 p-2">
+              urlscan.io Key: <strong className="text-slate-100">{backendCaps.urlscan ? 'Configured' : 'Not configured'}</strong>
+            </div>
+            <div className="rounded-lg border border-slate-800 bg-slate-900/60 p-2">
+              ProjectDiscovery: <strong className="text-slate-100">{backendCaps.projectdiscovery ? 'Configured' : 'Not configured'}</strong>
+            </div>
+            <div className="rounded-lg border border-slate-800 bg-slate-900/60 p-2">
+              DNSDumpster: <strong className="text-slate-100">{backendCaps.dnsdumpster ? 'Configured' : 'Not configured'}</strong>
+            </div>
+            <div className="rounded-lg border border-slate-800 bg-slate-900/60 p-2">
               Username Platforms: <strong className="text-slate-100">{backendCaps.username_platforms}</strong>
             </div>
           </div>

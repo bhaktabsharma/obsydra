@@ -2,6 +2,7 @@ import asyncio
 import httpx
 from fastapi.testclient import TestClient
 from app.ip_intel import run_ip
+from app.domain import run_domain
 from app.email_intel import run_email
 from app.search import run_search
 from app.username import PLATFORM_META
@@ -41,7 +42,13 @@ def _mock_net(req: httpx.Request) -> httpx.Response:
     if host == "www.virustotal.com":
         return httpx.Response(200, json={"data": {"attributes": {"last_analysis_stats": {"malicious": 0, "suspicious": 0, "harmless": 60, "undetected": 5}, "asn": 15133, "as_owner": "EdgeCast"}}})
     if host == "search.censys.io":
-        return httpx.Response(200, json={"result": {"autonomous_system": {"asn": 15133, "name": "EdgeCast"}, "services": [{"port": 443, "service_name": "HTTP"}]}})
+        return httpx.Response(200, json={"result": {"autonomous_system": {"asn": 15133, "name": "EdgeCast"}, "services": [{"port": 443, "service_name": "HTTP"}], "hits": [{"ip": "93.184.216.34", "autonomous_system": {"asn": 15133}}]}})
+    if host == "urlscan.io":
+        return httpx.Response(200, json={"results": [{"_id": "u1", "result": "https://urlscan.io/result/u1/", "page": {"url": "https://example.org/", "ip": "93.184.216.34", "status": "200"}}]})
+    if host == "dns.projectdiscovery.io":
+        return httpx.Response(200, json={"subdomains": ["www", "api"]})
+    if host == "api.dnsdumpster.com":
+        return httpx.Response(200, json={"a": [{"host": "mail.example.org", "ips": [{"ip": "93.184.216.34"}]}], "mx": [{"host": "mx.example.org"}]})
     if host == "gravatar.com":
         return httpx.Response(200, json={"entry": [{"displayName": "Alice", "profileUrl": "https://gravatar.com/alice"}]})
     if host == "api.gdeltproject.org":
@@ -130,3 +137,21 @@ def test_multi_user_isolation(monkeypatch):
     assert client.get("/api/investigations/iso001", headers=h_bob).status_code == 403
     assert client.delete("/api/investigations/iso001", headers=h_bob).status_code == 403
     assert client.delete("/api/investigations/iso001", headers=h_alice).json() == {"deleted": True}
+
+
+def test_domain_new_commercial_providers():
+    env = {
+        "CENSYS_API_TOKEN": "CTOK",
+        "URLSCAN_API_KEY": "UKEY",
+        "PDCP_API_KEY": "PKEY",
+        "DNSDUMPSTER_API_KEY": "DKEY",
+    }
+    async def ok(_):
+        return None
+    res = run(run_domain("example.org", False, set(), env, httpx.MockTransport(_mock_net), ok))
+    p = res["providers"]
+    assert p["censys"]["status"] == "ok"
+    assert p["urlscan"]["status"] == "ok"
+    assert p["projectdiscovery"]["status"] == "ok"
+    assert p["dnsdumpster"]["status"] == "ok"
+    assert "CTOK" not in str(res) and "UKEY" not in str(res) and "PKEY" not in str(res) and "DKEY" not in str(res)
