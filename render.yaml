@@ -1,0 +1,16 @@
+services:
+  - type: web
+    name: obsydra-api
+    runtime: docker
+    rootDir: backend
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - { key: ALLOWED_ORIGINS, sync: false }
+      - { key: OBSYDRA_API_TOKEN, sync: false }
+      - { key: BRAVE_API_KEY, sync: false }
+      - { key: GOOGLE_CSE_KEY, sync: false }
+      - { key: GOOGLE_CSE_CX, sync: false }
+      - { key: VT_API_KEY, sync: false }
+      - { key: GITHUB_TOKEN, sync: false }
+      - { key: RETENTION_DAYS, value: "30" }
