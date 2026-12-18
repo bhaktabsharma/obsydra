@@ -57,9 +57,11 @@ import { ReportsTab } from './components/Tabs/ReportsTab';
 import { HistoryModal } from './components/Modals/HistoryModal';
 import { SettingsModal } from './components/Modals/SettingsModal';
 
+const DEFAULT_AI_URL = 'https://cyber-ai-backend-dh7o.onrender.com';
+
 const DEFAULT_CFG: AppConfig = {
   backend: '',
-  ai: '',
+  ai: DEFAULT_AI_URL,
   token: '',
   ret: 0,
   site: false,
@@ -93,6 +95,7 @@ function loadState(): PersistedState {
   try {
     const raw = JSON.parse(localStorage.getItem('obsydra') || '{}');
     const cfg = { ...DEFAULT_CFG, ...(raw.cfg || {}) };
+    if (!cfg.ai) cfg.ai = DEFAULT_AI_URL;
     let hist: Investigation[] = Array.isArray(raw.hist) ? raw.hist : [];
     let ev: Finding[] = Array.isArray(raw.ev) ? raw.ev : [];
     if (cfg.ret > 0) {
