@@ -27,7 +27,7 @@ import type {
   VerificationStatus,
   WorkspaceTab,
 } from './types';
-import { classifyInput } from './lib/classify';
+import { classifyInput, parseNaturalOsintPrompt } from './lib/classify';
 import {
   backendJson,
   collectCrt,
@@ -258,15 +258,22 @@ export default function App() {
     }
   }
 
-  async function startInvestigation(rawInput?: string, choiceIdx?: number) {
+  async function startInvestigation(
+    rawInput?: string,
+    choiceIdx?: number,
+    opts?: { stayOnTab?: WorkspaceTab; forcedChoice?: Classification; extraQueries?: Array<{ category: string; query: string }> }
+  ): Promise<{ inv: Investigation; collected: Finding[]; providerMap: Record<string, ProviderState> } | null> {
     const raw = (rawInput ?? query).trim();
-    if (!raw) return;
-    if (raw.length > 300) return notify('Input too long (max 300 chars)');
+    if (!raw) return null;
+    if (raw.length > 300) {
+      notify('Input too long (max 300 chars)');
+      return null;
+    }
 
-    const choices = classifyInput(raw);
+    const choices = opts?.forcedChoice ? [opts.forcedChoice] : classifyInput(raw);
     if (choices.length > 1 && choiceIdx === undefined) {
       setPendingChoices(choices);
-      return;
+      return null;
     }
 
     const picked = choices[choiceIdx ?? 0];
@@ -281,58 +288,92 @@ export default function App() {
       ho: { type: picked.type, value: picked.value },
     };
 
+    const collectedRef: Finding[] = [];
+    const provRef: Record<string, ProviderState> = {};
+
     setCurInv(inv);
     setProviders({});
     setGaps(null);
     setCorr(null);
     setFrames([]);
     setContactSheet(null);
-    setTab('overview');
+    setTab(opts?.stayOnTab || 'overview');
     setState((prev) => ({ ...prev, hist: [inv, ...prev.hist].slice(0, 50) }));
 
     const skip = Object.keys(state.cfg.off).filter((k) => state.cfg.off[k]);
     const hasBackend = Boolean(state.cfg.backend.trim());
     const jobs: Array<Promise<void>> = [];
 
+    const trackSingle = async (id: string, fn: () => Promise<Array<Omit<Finding, 'id' | 'inv' | 'entity' | 'ts'>>>) => {
+      if (state.cfg.off[id]) {
+        provRef[id] = { status: 'skipped' };
+        setProviders((p) => ({ ...p, [id]: { status: 'skipped' } }));
+        return;
+      }
+      provRef[id] = { status: 'running' };
+      setProviders((p) => ({ ...p, [id]: { status: 'running' } }));
+      try {
+        const fs = await fn();
+        const now = new Date().toISOString();
+        fs.forEach((f, idx) =>
+          collectedRef.push({ ...f, id: `${inv.id}-${id}-${idx}`, inv: inv.id, entity: inv.input, ts: now })
+        );
+        addFindings(inv, fs);
+        const st: ProviderState = { status: fs.length ? 'ok' : 'empty', count: fs.length };
+        provRef[id] = st;
+        setProviders((p) => ({ ...p, [id]: st }));
+        setState((prev) => ({ ...prev, cfg: { ...prev.cfg, last: { ...prev.cfg.last, [id]: now } } }));
+      } catch (e: any) {
+        const st: ProviderState = { status: 'failed', detail: e.name === 'TimeoutError' ? 'timeout' : e.message };
+        provRef[id] = st;
+        setProviders((p) => ({ ...p, [id]: st }));
+      }
+    };
+
+    const trackGroup = async (ids: string[], call: () => Promise<any>) => {
+      await runBackendGroup(inv, ids, async () => {
+        const d = await call();
+        const now = new Date().toISOString();
+        for (const [k, v] of Object.entries<any>(d.providers || {})) {
+          provRef[k] = { status: v.status, count: v.count, detail: v.detail };
+          if (v.status === 'ok' || v.status === 'empty') {
+            (d.findings || [])
+              .filter((f: any) => f.provider === k)
+              .forEach((f: any, idx: number) =>
+                collectedRef.push({ ...f, id: `${inv.id}-${k}-${idx}`, inv: inv.id, entity: inv.input, ts: now })
+              );
+          }
+        }
+        return d;
+      });
+    };
+
     if (picked.type === 'domain') {
       if (hasBackend) {
         jobs.push(
-          runBackendGroup(
-            inv,
-            ['dns', 'rdap', 'crt', 'wayback', 'internetdb', 'vt', 'shodan', 'censys', 'securitytrails', 'site'],
-            () => backendJson(state.cfg, '/api/domain', 'POST', { domain: picked.value, fetch_site: state.cfg.site, skip })
+          trackGroup(['dns', 'rdap', 'crt', 'wayback', 'internetdb', 'vt', 'shodan', 'censys', 'securitytrails', 'site'], () =>
+            backendJson(state.cfg, '/api/domain', 'POST', { domain: picked.value, fetch_site: state.cfg.site, skip })
           )
         );
       } else {
         jobs.push(
-          runSingle(inv, 'dns', () => collectDns(picked.value)),
-          runSingle(inv, 'rdap', () => collectRdapDomain(picked.value)),
-          runSingle(inv, 'crt', () => collectCrt(picked.value)),
-          runSingle(inv, 'wayback', () => collectWayback(picked.value))
+          trackSingle('dns', () => collectDns(picked.value)),
+          trackSingle('rdap', () => collectRdapDomain(picked.value)),
+          trackSingle('crt', () => collectCrt(picked.value)),
+          trackSingle('wayback', () => collectWayback(picked.value))
         );
       }
     } else if (picked.type === 'ip') {
       if (hasBackend) {
-        jobs.push(
-          runBackendGroup(inv, ['rdap', 'dns', 'internetdb', 'shodan', 'vt', 'censys'], () =>
-            backendJson(state.cfg, '/api/ip', 'POST', { ip: picked.value, skip })
-          )
-        );
+        jobs.push(trackGroup(['rdap', 'dns', 'internetdb', 'shodan', 'vt', 'censys'], () => backendJson(state.cfg, '/api/ip', 'POST', { ip: picked.value, skip })));
       } else {
-        jobs.push(
-          runSingle(inv, 'rdap', () => collectRdapIp(picked.value)),
-          runSingle(inv, 'dns', () => collectPtr(picked.value))
-        );
+        jobs.push(trackSingle('rdap', () => collectRdapIp(picked.value)), trackSingle('dns', () => collectPtr(picked.value)));
       }
     } else if (picked.type === 'email') {
       if (hasBackend) {
-        jobs.push(
-          runBackendGroup(inv, ['mail', 'gravatar'], () =>
-            backendJson(state.cfg, '/api/email', 'POST', { email: picked.value, skip })
-          )
-        );
+        jobs.push(trackGroup(['mail', 'gravatar'], () => backendJson(state.cfg, '/api/email', 'POST', { email: picked.value, skip })));
       } else {
-        jobs.push(runSingle(inv, 'mail', () => collectMail(picked.value)));
+        jobs.push(trackSingle('mail', () => collectMail(picked.value)));
       }
     } else if (picked.type === 'username') {
       if (hasBackend) {
@@ -341,35 +382,34 @@ export default function App() {
           .map((l) => l.split('|').map((x) => x.trim()))
           .filter((p) => p.length === 2 && p[0])
           .map(([name, template]) => ({ name, template }));
-        jobs.push(
-          runSingle(inv, 'users', async () => (await backendJson(state.cfg, '/api/username', 'POST', { username: picked.value, custom })).findings)
-        );
+        jobs.push(trackSingle('users', async () => (await backendJson(state.cfg, '/api/username', 'POST', { username: picked.value, custom })).findings));
       } else {
-        jobs.push(runSingle(inv, 'users', async () => collectUsernameTemplates(picked.value, state.cfg.custom)));
+        jobs.push(trackSingle('users', async () => collectUsernameTemplates(picked.value, state.cfg.custom)));
       }
-      jobs.push(runSingle(inv, 'ghu', () => collectGithubUser(picked.value)));
+      jobs.push(trackSingle('ghu', () => collectGithubUser(picked.value)));
     } else if (picked.type === 'company' || picked.type === 'query') {
       if (hasBackend) {
-        jobs.push(
-          runBackendGroup(inv, ['wd', 'gdelt', 'gho'], () =>
-            backendJson(state.cfg, '/api/company', 'POST', { name: picked.value, skip })
-          )
-        );
+        jobs.push(trackGroup(['wd', 'gdelt', 'gho'], () => backendJson(state.cfg, '/api/company', 'POST', { name: picked.value, skip })));
       } else {
-        jobs.push(
-          runSingle(inv, 'gdelt', () => collectGdelt(picked.value)),
-          runSingle(inv, 'gho', () => collectGithubOrg(picked.value))
-        );
+        jobs.push(trackSingle('gdelt', () => collectGdelt(picked.value)), trackSingle('gho', () => collectGithubOrg(picked.value)));
       }
     }
 
     if (hasBackend && ['domain', 'username', 'company', 'query'].includes(picked.type)) {
       const sq = picked.type === 'username' ? `"${picked.value}"` : picked.value;
       jobs.push(
-        runSingle(inv, 'srch', async () => {
+        trackSingle('srch', async () => {
           const d = await backendJson(state.cfg, '/api/search', 'POST', { q: sq });
           return d.findings || [];
         })
+      );
+    }
+
+    if (hasBackend && opts?.extraQueries?.length) {
+      jobs.push(
+        trackGroup(['srch'], () =>
+          backendJson(state.cfg, '/api/expand', 'POST', { queries: opts.extraQueries!.slice(0, 6) })
+        )
       );
     }
 
@@ -387,6 +427,8 @@ export default function App() {
         setGaps(null);
       }
     }
+
+    return { inv, collected: collectedRef, providerMap: provRef };
   }
 
   async function handleMediaUpload(file: File, opts: { ocr: boolean; maxFrames: number; sceneThreshold: number }) {
@@ -473,12 +515,30 @@ export default function App() {
     }
   }
 
-  async function handleRunAI(task: string, mode?: string, question?: string) {
+  async function handleRunAI(
+    task: string,
+    mode?: string,
+    question?: string,
+    override?: { inv: Investigation; findings: Finding[]; providers: Record<string, ProviderState> }
+  ) {
     const base = state.cfg.ai.trim().replace(/\/+$/, '');
     if (!/^https:\/\//.test(base)) return notify('Set an HTTPS AI backend URL in Settings');
-    if (!curInv) return notify('Run an investigation first');
+    const targetInv = override?.inv || curInv;
+    const sourceFindings = override?.findings || activeFindings;
+    const sourceProviders = override?.providers || providers;
+    if (!targetInv && !(question?.trim() && (mode === 'plan' || mode === 'queries'))) {
+      return notify('Run an investigation or enter a query first');
+    }
 
-    let fs = activeFindings.map((e, i) => ({
+    const effectiveInv = targetInv || {
+      id: 'ad-hoc',
+      input: question?.trim().slice(0, 120) || 'ad-hoc',
+      types: ['query' as const],
+      ts: new Date().toISOString(),
+      dup: 0,
+    };
+
+    let fs = sourceFindings.map((e, i) => ({
       n: i + 1,
       type: e.type,
       value: e.value.slice(0, 160),
@@ -488,7 +548,7 @@ export default function App() {
 
     const buildPayload = () =>
       JSON.stringify({
-        investigation: { input: curInv.input, types: curInv.types, collected: curInv.ts },
+        investigation: { input: effectiveInv.input, types: effectiveInv.types, collected: effectiveInv.ts },
         question: question?.trim().slice(0, 300) || undefined,
         mode,
         gaps: (gaps || []).slice(0, 8).map((g) => `${g.category} (${g.reason})`),
@@ -497,7 +557,7 @@ export default function App() {
           .slice(0, 10)
           .map((x) => `${x.providers.join('+')}: ${x.basis.slice(0, 80)}`),
         findings: fs,
-        providers: Object.fromEntries(Object.entries(providers).map(([k, s]) => [k, s.status])),
+        providers: Object.fromEntries(Object.entries(sourceProviders).map(([k, s]) => [k, s.status])),
       });
 
     let serialized = buildPayload();
@@ -506,7 +566,7 @@ export default function App() {
       serialized = buildPayload();
     }
 
-    setAiStatus('Working…');
+    setAiStatus('Analyzing with Cyber-AI-Backend…');
     try {
       const r = await fetch(base + '/api/ai', {
         method: 'POST',
@@ -520,7 +580,7 @@ export default function App() {
         out: d.output,
         model: d.model || 'unknown',
         ts: new Date().toISOString(),
-        inv: curInv.id,
+        inv: effectiveInv.id,
         mode,
         task,
       };
@@ -530,6 +590,27 @@ export default function App() {
     } catch (e: any) {
       setAiStatus(`Failed: ${e.message}`);
     }
+  }
+
+  async function handleDeepInvestigate(prompt: string) {
+    const mission = parseNaturalOsintPrompt(prompt);
+    if (!mission.target) return notify('Could not extract a target from your prompt');
+    setQuery(mission.target);
+    setAiStatus(`Collecting public intelligence on ${mission.target} (${mission.targetType})…`);
+    const res = await startInvestigation(mission.target, 0, {
+      stayOnTab: 'ai',
+      forcedChoice: { type: mission.targetType, value: mission.target, label: mission.targetType },
+      extraQueries: mission.extraQueries,
+    });
+    if (!res) return;
+    const filtered = mission.verifiedOnly
+      ? res.collected.filter((f) => f.status === 'Observed' || f.status === 'Independently corroborated')
+      : res.collected;
+    await handleRunAI('analyze', 'qa', prompt, {
+      inv: res.inv,
+      findings: filtered.length ? filtered : res.collected,
+      providers: res.providerMap,
+    });
   }
 
   return (
@@ -764,9 +845,11 @@ export default function App() {
                 <AiAnalystTab
                   inv={curInv}
                   hasAiBackend={Boolean(state.cfg.ai.trim())}
+                  hasOsintBackend={Boolean(state.cfg.backend.trim())}
                   aiResult={state.ai && curInv && state.ai.inv === curInv.id ? state.ai : state.ai}
                   aiStatus={aiStatus}
                   onRunAI={handleRunAI}
+                  onDeepInvestigate={handleDeepInvestigate}
                 />
               )}
 

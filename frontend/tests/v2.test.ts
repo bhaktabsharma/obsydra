@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { classifyInput, csvCell, safeHref } from '../src/lib/classify';
+import { classifyInput, csvCell, parseNaturalOsintPrompt, safeHref } from '../src/lib/classify';
 import { buildCsvReport, buildJsonReport, buildMarkdownReport, extractTimeline } from '../src/lib/reports';
 import { buildDorks, buildSpecialistTools, USERNAME_TEMPLATES } from '../src/lib/dorks';
 import type { Finding, Investigation } from '../src/types';
@@ -84,5 +84,16 @@ describe('OBSYDRA V2 frontend core', () => {
     expect(buildDorks('domain', 'example.org').length).toBeGreaterThanOrEqual(4);
     expect(buildSpecialistTools('ip', '1.1.1.1').length).toBeGreaterThanOrEqual(4);
     expect(USERNAME_TEMPLATES.length).toBeGreaterThanOrEqual(35);
+  });
+
+  test('natural-language AI mission parser extracts target, media/doc flags, and dorks', () => {
+    const m = parseNaturalOsintPrompt('find everything on username torvalds only verified with photos vids docs');
+    expect(m.target).toBe('torvalds');
+    expect(m.targetType).toBe('username');
+    expect(m.wantPhotos).toBe(true);
+    expect(m.wantVideos).toBe(true);
+    expect(m.wantDocs).toBe(true);
+    expect(m.verifiedOnly).toBe(true);
+    expect(m.extraQueries.length).toBe(3);
   });
 });
