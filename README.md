@@ -30,8 +30,6 @@ It is designed around **traceability**: each finding retains its provider, sourc
 
 > The workstation combines a live provider console, evidence views, relationship graph, timeline, media tools, and report workspace in one responsive interface.
 
-![OBSYDRA V2 workstation dashboard](https://bhaktabsharma.github.io/obsydra/)
-
 **9 professional workspace views**
 
 - Overview
