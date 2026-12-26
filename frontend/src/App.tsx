@@ -132,7 +132,12 @@ export default function App() {
 
   useEffect(() => {
     try {
-      localStorage.setItem('obsydra', JSON.stringify(state));
+      // Do not persist the API token in localStorage by default
+      const sanitized: PersistedState = {
+        ...state,
+        cfg: { ...state.cfg, token: '' },
+      };
+      localStorage.setItem('obsydra', JSON.stringify(sanitized));
     } catch {
       notify('Local storage full — export, then clear evidence');
     }

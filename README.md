@@ -129,12 +129,12 @@ Provider availability depends on backend configuration and API quotas.
 
 ## Privacy and security
 
-- Browser-native collection works without an OSINT backend.
+- Browser-native collection works **with zero provider keys** and without an OSINT backend.
 - Server-side API keys never reach the GitHub Pages frontend.
-- `ALLOWED_ORIGINS` restricts browser access to configured origins.
-- Optional bearer authentication supports multi-user operation.
-- HTTPS-only and public-IP-only outbound requests are enforced by the backend.
-- Upload limits, rate limits, audit logging, local data retention, and SSRF protections are built in.
+- `ENV=production` (or Render) **fails closed** on startup unless `OBSYDRA_API_TOKEN` or `OBSYDRA_USERS` is configured; open mode is restricted to loopback development with no paid provider keys.
+- `ALLOWED_ORIGINS` restricts browser access to configured origins, and the frontend does not persist API tokens in `localStorage` by default.
+- HTTPS-only, public-IP-only, IPv4-mapped IPv6 blocking, and DNS-pinning SSRF protections are enforced by the backend.
+- Upload magic-byte checks, size limits, bounded rate limits (`TRUST_PROXY=1` opt-in for proxy headers), and audit logging are built in.
 - Media is processed for intelligence metadata and OCR; OBSYDRA does not perform face recognition or biometric identification.
 
 ## Verification
@@ -158,4 +158,14 @@ cd ../backend
 
 ## Responsible use
 
-OBSYDRA is intended for authorized investigations, security research, journalism, fraud analysis, and defensive intelligence. Always verify important findings independently and follow applicable laws, platform terms, privacy requirements, and organizational policies.
+OBSYDRA is intended for authorized investigations, security research, journalism, fraud analysis, and defensive intelligence. Always verify important findings independently and follow applicable laws, platform terms, privacy requirements, and organizational policies. Person-related lookups (usernames, emails) must only be used for authorized security or threat-intelligence purposes.
+
+### ☕ Support This Project
+
+If you find this project useful, consider supporting its development. Support is optional and helps maintain the project and create more free open-source cybersecurity and developer tools.
+
+[![Buy Me a Coffee](https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png)](https://www.buymeacoffee.com/bhaktabsharma)
+
+[Buy me a coffee](https://www.buymeacoffee.com/bhaktabsharma)
+
+[![GitHub Sponsors](https://img.shields.io/badge/Sponsor-GitHub%20Sponsors-EA4AAA?logo=githubsponsors&logoColor=white)](https://github.com/sponsors/bhaktabsharma)

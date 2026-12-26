@@ -1,19 +1,63 @@
-import asyncio, ipaddress, socket, time
+import asyncio, datetime, hashlib, ipaddress, os, socket, time
+from collections import OrderedDict
 from urllib.parse import urlsplit
 import httpx
 from fastapi import HTTPException, Request
 
+PAID_PROVIDER_ENV_KEYS = (
+    "BRAVE_API_KEY",
+    "GOOGLE_CSE_KEY",
+    "BING_API_KEY",
+    "YANDEX_API_KEY",
+    "VT_API_KEY",
+    "SHODAN_API_KEY",
+    "CENSYS_API_TOKEN",
+    "CENSYS_API_ID",
+    "SECURITYTRAILS_API_KEY",
+    "URLSCAN_API_KEY",
+    "PDCP_API_KEY",
+    "DNSDUMPSTER_API_KEY",
+)
 
-def _public(host: str, port: int) -> bool:
+
+def _is_public_ip(raw_ip: str) -> bool:
+    try:
+        ip = ipaddress.ip_address(raw_ip.split("%")[0])
+        if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+            ip = ip.ipv4_mapped
+        return (
+            ip.is_global
+            and not ip.is_private
+            and not ip.is_loopback
+            and not ip.is_link_local
+            and not ip.is_multicast
+            and not ip.is_reserved
+            and not ip.is_unspecified
+        )
+    except ValueError:
+        return False
+
+
+def resolve_public_ip(host: str, port: int) -> str | None:
+    """Resolve host and return first IP only if EVERY resolved address is strictly public."""
     try:
         infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
     except OSError:
-        return False
-    return bool(infos) and all(ipaddress.ip_address(i[4][0].split("%")[0]).is_global for i in infos)
+        return None
+    if not infos:
+        return None
+    ips = [i[4][0].split("%")[0] for i in infos]
+    if not all(_is_public_ip(ip) for ip in ips):
+        return None
+    return ips[0]
+
+
+def _public(host: str, port: int) -> bool:
+    return resolve_public_ip(host, port) is not None
 
 
 async def safe_url(url: str) -> bool:
-    """HTTPS only, and every resolved address must be public (SSRF guard)."""
+    """HTTPS only, and every resolved address must be strictly public (SSRF guard)."""
     try:
         p = urlsplit(url)
         port = p.port or 443
@@ -25,18 +69,50 @@ async def safe_url(url: str) -> bool:
 
 
 async def guard(request: httpx.Request) -> None:
-    """httpx request hook: runs for the first request AND every redirect hop."""
-    if not await safe_url(str(request.url)):
+    """httpx request hook: runs for the first request AND every redirect hop, pinning resolved IP."""
+    p = urlsplit(str(request.url))
+    port = p.port or 443
+    if p.scheme != "https" or not p.hostname:
         raise httpx.RequestError("Blocked non-public or non-HTTPS URL")
+    pinned = await asyncio.to_thread(resolve_public_ip, p.hostname, port)
+    if not pinned:
+        raise httpx.RequestError("Blocked non-public or non-HTTPS URL")
+    request.extensions["pinned_ip"] = pinned
+
+
+def validate_runtime_config() -> None:
+    """Fail closed in production/Render or when paid provider keys are configured without auth."""
+    env_mode = os.environ.get("ENV", "development").strip().lower()
+    is_prod = env_mode == "production" or bool(os.environ.get("RENDER"))
+    has_auth = bool(os.environ.get("OBSYDRA_API_TOKEN") or os.environ.get("OBSYDRA_USERS"))
+    if is_prod and not has_auth:
+        raise RuntimeError(
+            "Authentication is required in production: set OBSYDRA_API_TOKEN or OBSYDRA_USERS."
+        )
+    has_paid = any(bool(os.environ.get(k, "").strip()) for k in PAID_PROVIDER_ENV_KEYS)
+    if has_paid and not has_auth:
+        raise RuntimeError(
+            "Paid provider keys are configured without authentication: set OBSYDRA_API_TOKEN or OBSYDRA_USERS."
+        )
+
+
+def _client_ip(request: Request) -> str:
+    trust_proxy = os.environ.get("TRUST_PROXY", "").strip().lower() in ("1", "true", "yes")
+    if trust_proxy:
+        xff = request.headers.get("x-forwarded-for", "").strip()
+        if xff:
+            return xff.split(",")[0].strip()[:64]
+    return request.client.host if request.client else "unknown"
 
 
 class RateLimit:
-    def __init__(self, n: int, window: float):
-        self.n, self.w, self.hits = n, window, {}
+    def __init__(self, n: int, window: float, max_keys: int = 10000):
+        self.n, self.w, self.max_keys = n, window, max_keys
+        self.hits: OrderedDict[str, list[float]] = OrderedDict()
 
     def __call__(self, request: Request):
-        user = getattr(request.state, "user_id", None) or (request.client.host if request.client else "unknown")
-        ip = request.client.host if request.client else "unknown"
+        ip = _client_ip(request)
+        user = getattr(request.state, "user_id", None) or ip
         key = f"{user}:{ip}"
         now = time.monotonic()
         q = [t for t in self.hits.get(key, []) if now - t < self.w]
@@ -44,14 +120,32 @@ class RateLimit:
             raise HTTPException(429, "Rate limit reached. Wait a minute and retry.")
         q.append(now)
         self.hits[key] = q
+        self.hits.move_to_end(key)
+        while len(self.hits) > self.max_keys:
+            self.hits.popitem(last=False)
         request.state.rate_limit_remaining = max(0, self.n - len(q))
         request.state.rate_limit_limit = self.n
 
 
-def finding(type_, value, source, url, provider, status="Observed", conf="High", why="", method="passive"):
-    """Same shape the frontend's F() produces; the UI adds id/inv/timestamp."""
-    return {"type": type_, "value": str(value)[:500], "source": source, "url": url,
-            "provider": provider, "status": status, "conf": conf, "why": why, "method": method}
+def finding(type_, value, source, url, provider, status="Observed", conf="High", why="", method="passive", query=""):
+    """Same shape the frontend's F() produces, with UTC provenance and raw hash."""
+    val_str = str(value)[:500]
+    collected_at = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    raw_hash = hashlib.sha256(f"{provider}|{source}|{url}|{val_str}".encode("utf-8", "ignore")).hexdigest()[:16]
+    return {
+        "type": type_,
+        "value": val_str,
+        "source": source,
+        "url": url,
+        "provider": provider,
+        "status": status,
+        "conf": conf,
+        "why": why,
+        "method": method,
+        "collected_at": collected_at,
+        "raw_hash": raw_hash,
+        "query": query,
+    }
 
 
 async def prov(pid, fn, skip=(), pre=None):
@@ -73,7 +167,7 @@ async def prov(pid, fn, skip=(), pre=None):
 
 def _parse_users():
     """Parse OBSYDRA_USERS (JSON object {token: user_id} or comma-separated token:user_id) plus OBSYDRA_API_TOKEN."""
-    import json, os
+    import json
     users = {}
     raw = os.environ.get("OBSYDRA_USERS", "").strip()
     if raw:
@@ -97,7 +191,7 @@ def _parse_users():
 
 def auth(request: Request):
     """Bearer auth supporting single OBSYDRA_API_TOKEN or multi-user OBSYDRA_USERS.
-    If neither is set, API is open (dev only) and server storage remains disabled."""
+    If neither is set, API is open (loopback dev only) and server storage remains disabled."""
     import hmac
     users = _parse_users()
     request.state.user_id = "default"
