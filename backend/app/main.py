@@ -13,7 +13,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, field_validator
 from .company import run_company
 from . import store
-from .core import RateLimit, auth, get_user_id
+from contextlib import asynccontextmanager
+from .core import RateLimit, auth, get_user_id, validate_runtime_config
 from .domain import DOMAIN_RE, run_domain
 from .email_intel import run_email
 from .ip_intel import run_ip
@@ -23,7 +24,13 @@ from .media import MediaError, analyze, compare_dhashes
 from .search import SEARCH_PROVIDERS, run_expand, run_search
 from .username import PLATFORM_META, PLATFORMS, run_username
 
-app = FastAPI(title="OBSYDRA Intelligence API", version="2.0.0", dependencies=[Depends(auth)])
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    validate_runtime_config()
+    yield
+
+
+app = FastAPI(title="OBSYDRA Intelligence API", version="2.0.0", dependencies=[Depends(auth)], lifespan=lifespan)
 
 
 @app.middleware("http")
@@ -369,3 +376,20 @@ def inv_del(request: Request, iid: str = P_(pattern=r"^[a-z0-9]{3,20}$")):
 def audit(request: Request, limit: int = 100):
     _need_token()
     return {"items": store.audit_list(max(1, min(limit, 500)), user_id=get_user_id(request))}
+
+
+@app.get("/api/cases/{iid}/export")
+def case_export(request: Request, iid: str = P_(pattern=r"^[a-z0-9]{3,20}$")):
+    _need_token()
+    try:
+        r = store.get(iid, owner=get_user_id(request))
+    except PermissionError as e:
+        raise HTTPException(403, str(e))
+    if r is None:
+        raise HTTPException(404, "Not found")
+    return {
+        "schema_version": 1,
+        "exported_at": __import__("datetime").datetime.now(__import__("datetime").timezone.utc).isoformat(),
+        "purpose_notice": "Authorized defensive OSINT and threat-intelligence use only; do not use for harassment, stalking, or unauthorized profiling.",
+        "case": r,
+    }

@@ -46,6 +46,18 @@ def hamming(a, b):
 
 
 def _open_image(path):
+    with open(path, "rb") as fh:
+        head = fh.read(16)
+    is_img_magic = (
+        head.startswith(b"\xff\xd8\xff")
+        or head.startswith(b"\x89PNG\r\n\x1a\n")
+        or head.startswith((b"GIF87a", b"GIF89a"))
+        or (head[:4] == b"RIFF" and head[8:12] == b"WEBP")
+        or head.startswith(b"BM")
+        or head.startswith((b"II*\x00", b"MM\x00*"))
+    )
+    if not is_img_magic:
+        raise MediaError("not a supported image (magic header mismatch)")
     try:
         with Image.open(path, formats=FORMATS) as im:
             im.verify()
